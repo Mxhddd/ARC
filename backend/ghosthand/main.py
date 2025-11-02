@@ -1,9 +1,10 @@
 """FastAPI application exposing the GhostHand automation engine."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,12 +20,15 @@ from .services.anchors import (
     score_candidate,
     select_top_candidates,
 )
+from .services.describer import DescribeDraftEngine
 from .services.overlay import OverlayBox, OverlayRenderer
 from .services.perception import PerceptionInput, PerceptionPipeline
+from .services.planner import ActionGraph, DEFAULT_REGISTRY
 from .services.recorder import Recorder, RecipeDraft
 from .services.purge import purge_all_data
 from .services.scheduler import Scheduler, ScheduledJob
 from .services.recipes import RecipeManager
+from .services.refinement import Correction, RefinementEngine, RunFeedback
 from .services.semantic import SemanticClient
 from .services.settings import Settings, SettingsStore
 
@@ -42,11 +46,12 @@ SessionLocal = get_session_factory()
 overlay_renderer = OverlayRenderer()
 scheduler = Scheduler()
 semantic_path = semantic_model_path()
-perception_pipeline = PerceptionPipeline(
-    semantic_client=SemanticClient(model_path=str(semantic_path) if semantic_path else None, enabled=bool(semantic_path)),
-)
+semantic_client = SemanticClient(model_path=str(semantic_path) if semantic_path else None, enabled=bool(semantic_path))
+perception_pipeline = PerceptionPipeline(semantic_client=semantic_client)
 recipe_manager = RecipeManager()
 settings_store = SettingsStore()
+describe_engine = DescribeDraftEngine(registry=DEFAULT_REGISTRY, semantic_client=semantic_client)
+refinement_engine = RefinementEngine()
 
 
 def create_recorder() -> Recorder:
@@ -78,6 +83,62 @@ def _draft_from_dict(data: dict) -> RecipeDraft:
         parameters=data.get("parameters", {}),
         metadata=data.get("metadata", {}),
     )
+
+
+def _graph_from_recipe_json(raw: str) -> Tuple[ActionGraph, List[str]]:
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return ActionGraph(), ["recipe json is not valid JSON"]
+    warnings: List[str] = []
+    if isinstance(payload, dict):
+        if "actions" in payload:
+            graph = ActionGraph.from_actions(payload.get("actions", []))
+            return graph, warnings
+        if "steps" in payload:
+            graph, compile_warnings = ActionGraph.from_steps(payload.get("steps", []), registry=DEFAULT_REGISTRY)
+            return graph, compile_warnings
+    warnings.append("recipe json missing 'actions' or 'steps' keys; returned empty graph")
+    return ActionGraph(), warnings
+
+
+def _graph_to_recipe_payload(graph: ActionGraph) -> dict:
+    payload = graph.to_dict()
+    payload["version"] = "dsl_v1"
+    return payload
+
+
+def _graph_to_schema_actions(graph: ActionGraph) -> List[schemas.ActionPlanNode]:
+    actions: List[schemas.ActionPlanNode] = []
+    for node in graph.actions:
+        actions.append(
+            schemas.ActionPlanNode(
+                step_id=node.step_id,
+                type=node.type.value,
+                params=node.params,
+                preconditions=[schemas.ConditionSchema(name=condition.name, description=condition.description) for condition in node.preconditions],
+                postconditions=[schemas.ConditionSchema(name=condition.name, description=condition.description) for condition in node.postconditions],
+                timeout=node.timeout,
+                risk=node.risk.value,
+            )
+        )
+    return actions
+
+
+def _schema_actions_to_graph(actions: List[schemas.ActionPlanNode]) -> ActionGraph:
+    payload = [
+        {
+            "step_id": action.step_id,
+            "type": action.type,
+            "params": action.params,
+            "preconditions": [condition.dict() for condition in action.preconditions],
+            "postconditions": [condition.dict() for condition in action.postconditions],
+            "timeout": action.timeout,
+            "risk": action.risk,
+        }
+        for action in actions
+    ]
+    return ActionGraph.from_actions(payload)
 
 
 def get_db():
@@ -310,6 +371,84 @@ def create_draft(payload: schemas.RecorderDraftRequest):
         draft=draft,
     )
     return schemas.RecorderDraftResponse(path=str(path), draft=_draft_to_schema(path, draft))
+
+
+@app.post("/planner/compile", response_model=schemas.CompilePlanResponse)
+def compile_plan(payload: schemas.CompilePlanRequest):
+    graph, warnings = ActionGraph.from_steps(payload.steps, registry=DEFAULT_REGISTRY, prefix=payload.prefix)
+    return schemas.CompilePlanResponse(actions=_graph_to_schema_actions(graph), warnings=warnings)
+
+
+@app.post("/planner/describe", response_model=schemas.DescribePlanResponse)
+def describe_plan(payload: schemas.DescribePlanRequest):
+    result = describe_engine.describe(payload.goal, context=payload.context or {})
+    return schemas.DescribePlanResponse(
+        actions=_graph_to_schema_actions(result.graph),
+        commentary=result.commentary.messages,
+        confidence=result.confidence,
+        assumptions=result.assumptions,
+    )
+
+
+@app.post("/planner/refine", response_model=schemas.RefinementFeedbackResponse)
+def refine_plan(payload: schemas.RefinementFeedbackRequest, db: Session = Depends(get_db)):
+    recipe = crud.get_recipe_by_id(db, payload.recipe_id)
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    corrections = [Correction(step_id=item.step_id, message=item.message, applied=item.applied) for item in payload.corrections]
+    feedback = RunFeedback(
+        recipe_id=payload.recipe_id,
+        status=payload.status,
+        steps_ok=payload.steps_ok,
+        steps_fail=payload.steps_fail,
+        corrections=corrections,
+    )
+    refinement_engine.record(feedback)
+    graph, warnings = _graph_from_recipe_json(recipe.json)
+    updated_graph, notes = refinement_engine.propose_updates(graph, payload.recipe_id)
+    summary = refinement_engine.summary(payload.recipe_id)
+    return schemas.RefinementFeedbackResponse(
+        summary=summary,
+        notes=warnings + notes,
+        actions=_graph_to_schema_actions(updated_graph),
+    )
+
+
+@app.get("/recipes/{recipe_id}/plan", response_model=schemas.CompilePlanResponse)
+def get_recipe_plan(recipe_id: int, db: Session = Depends(get_db)):
+    recipe = crud.get_recipe_by_id(db, recipe_id)
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    graph, warnings = _graph_from_recipe_json(recipe.json)
+    return schemas.CompilePlanResponse(actions=_graph_to_schema_actions(graph), warnings=warnings)
+
+
+@app.post("/recipes/{recipe_id}/plan", response_model=schemas.CompilePlanResponse)
+def update_recipe_plan(recipe_id: int, payload: schemas.UpdatePlanRequest, db: Session = Depends(get_db)):
+    recipe = crud.get_recipe_by_id(db, recipe_id)
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    graph = _schema_actions_to_graph(payload.actions)
+    serialized = json.dumps(_graph_to_recipe_payload(graph))
+    crud.update_recipe(db, recipe, json=serialized)
+    db.commit()
+    db.refresh(recipe)
+    return schemas.CompilePlanResponse(actions=_graph_to_schema_actions(graph), warnings=[])
+
+
+@app.get("/recipes/{recipe_id}/refinement", response_model=schemas.RefinementFeedbackResponse)
+def get_refinement_summary(recipe_id: int, db: Session = Depends(get_db)):
+    recipe = crud.get_recipe_by_id(db, recipe_id)
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    graph, warnings = _graph_from_recipe_json(recipe.json)
+    updated_graph, notes = refinement_engine.propose_updates(graph, recipe_id)
+    summary = refinement_engine.summary(recipe_id)
+    return schemas.RefinementFeedbackResponse(
+        summary=summary,
+        notes=warnings + notes,
+        actions=_graph_to_schema_actions(updated_graph),
+    )
 
 
 def _to_overlay_boxes(boxes: List[schemas.OverlayBoxPayload]) -> List[OverlayBox]:

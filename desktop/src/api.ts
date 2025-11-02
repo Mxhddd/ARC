@@ -93,6 +93,49 @@ export interface FixStepRequest {
   prompts?: string[];
 }
 
+export interface ConditionSchema {
+  name: string;
+  description: string;
+}
+
+export interface PlanAction {
+  step_id: string;
+  type: string;
+  params: Record<string, unknown>;
+  preconditions: ConditionSchema[];
+  postconditions: ConditionSchema[];
+  timeout?: number | null;
+  risk: string;
+}
+
+export interface CompilePlanResponse {
+  actions: PlanAction[];
+  warnings: string[];
+}
+
+export interface DescribePlanResponse {
+  actions: PlanAction[];
+  commentary: string[];
+  confidence: number;
+  assumptions: string[];
+}
+
+export interface UpdatePlanRequest {
+  actions: PlanAction[];
+}
+
+export interface RefinementCorrection {
+  step_id: string;
+  message: string;
+  applied?: boolean;
+}
+
+export interface RefinementFeedbackResponse {
+  summary: Record<string, unknown>;
+  notes: string[];
+  actions: PlanAction[];
+}
+
 export type BackendConfig = {
   baseUrl: string;
 };
@@ -182,6 +225,37 @@ export class GhostHandClient {
   async requestFixStep(payload: FixStepRequest): Promise<FixStepCandidate[]> {
     const { data } = await axios.post<{ candidates: FixStepCandidate[] }>(`${this.baseUrl}/executor/fix-step`, payload);
     return data.candidates;
+  }
+
+  async getRecipePlan(recipeId: number): Promise<CompilePlanResponse> {
+    const { data } = await axios.get<CompilePlanResponse>(`${this.baseUrl}/recipes/${recipeId}/plan`);
+    return data;
+  }
+
+  async updateRecipePlan(recipeId: number, payload: UpdatePlanRequest): Promise<CompilePlanResponse> {
+    const { data } = await axios.post<CompilePlanResponse>(`${this.baseUrl}/recipes/${recipeId}/plan`, payload);
+    return data;
+  }
+
+  async describePlan(goal: string, context?: Record<string, unknown>): Promise<DescribePlanResponse> {
+    const { data } = await axios.post<DescribePlanResponse>(`${this.baseUrl}/planner/describe`, { goal, context });
+    return data;
+  }
+
+  async submitRefinement(
+    recipeId: number,
+    payload: { status: string; steps_ok: number; steps_fail: number; corrections?: RefinementCorrection[] }
+  ): Promise<RefinementFeedbackResponse> {
+    const { data } = await axios.post<RefinementFeedbackResponse>(`${this.baseUrl}/planner/refine`, {
+      recipe_id: recipeId,
+      ...payload,
+    });
+    return data;
+  }
+
+  async getRefinementSummary(recipeId: number): Promise<RefinementFeedbackResponse> {
+    const { data } = await axios.get<RefinementFeedbackResponse>(`${this.baseUrl}/recipes/${recipeId}/refinement`);
+    return data;
   }
 }
 

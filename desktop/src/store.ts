@@ -8,7 +8,10 @@ import {
   RecipeSearchResult,
   SettingsResponse,
   FixStepCandidate,
-  FixStepRequest
+  FixStepRequest,
+  PlanAction,
+  DescribePlanResponse,
+  RefinementFeedbackResponse
 } from './api';
 
 type Status = 'idle' | 'loading' | 'ready' | 'error';
@@ -26,6 +29,10 @@ interface AppState {
   searchResults: RecipeSearchResult[];
   drafts: RecipeDraft[];
   settings?: SettingsResponse;
+  plan: PlanAction[];
+  planWarnings: string[];
+  planLoading: boolean;
+  refinement?: RefinementFeedbackResponse;
   fixStep: {
     open: boolean;
     loading: boolean;
@@ -41,6 +48,10 @@ interface AppState {
   loadDrafts(): Promise<void>;
   refreshSettings(): Promise<void>;
   toggleAutoUpdate(enabled: boolean): Promise<void>;
+  loadPlan(recipeId: number): Promise<void>;
+  savePlan(recipeId: number, actions: PlanAction[]): Promise<void>;
+  describeGoal(goal: string, context?: Record<string, unknown>): Promise<DescribePlanResponse>;
+  loadRefinement(recipeId: number): Promise<void>;
   requestFixStep(request: FixStepRequest): Promise<void>;
   closeFixStep(): void;
 }
@@ -54,6 +65,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   overlayActive: false,
   searchResults: [],
   drafts: [],
+  plan: [],
+  planWarnings: [],
+  planLoading: false,
   fixStep: { open: false, loading: false, candidates: [] },
   async refresh() {
     set({ status: 'loading', error: undefined });
@@ -111,6 +125,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { client } = get();
     const settings = await client.updateSettings({ auto_update_enabled: enabled });
     set({ settings });
+  },
+  async loadPlan(recipeId: number) {
+    const { client } = get();
+    set({ planLoading: true });
+    try {
+      const response = await client.getRecipePlan(recipeId);
+      set({ plan: response.actions, planWarnings: response.warnings, planLoading: false });
+    } catch (error) {
+      set({ planLoading: false, error: (error as Error).message });
+    }
+  },
+  async savePlan(recipeId: number, actions: PlanAction[]) {
+    const { client } = get();
+    set({ planLoading: true });
+    try {
+      const response = await client.updateRecipePlan(recipeId, { actions });
+      set({ plan: response.actions, planWarnings: response.warnings, planLoading: false });
+    } catch (error) {
+      set({ planLoading: false, error: (error as Error).message });
+    }
+  },
+  async describeGoal(goal: string, context?: Record<string, unknown>) {
+    const { client } = get();
+    return client.describePlan(goal, context);
+  },
+  async loadRefinement(recipeId: number) {
+    const { client } = get();
+    const response = await client.getRefinementSummary(recipeId);
+    set({ refinement: response });
   },
   async requestFixStep(request: FixStepRequest) {
     const { client, fixStep } = get();

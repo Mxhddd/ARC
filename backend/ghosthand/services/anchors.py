@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 DEFAULT_VOTE_THRESHOLDS: Dict[str, float] = {
-    "tree": 0.5,
-    "text": 0.4,
-    "icon": 0.4,
-    "semantic": 0.3,
+    "tree": 0.45,
+    "text": 0.35,
+    "icon": 0.35,
+    "semantic": 0.25,
 }
 
 
@@ -49,6 +49,7 @@ class NoClickMask:
     name: str
     bounds: Optional[Tuple[int, int, int, int]] = None
     text_like: Sequence[str] = field(default_factory=list)
+    roles: Sequence[str] = field(default_factory=list)
 
 
 @dataclass
@@ -87,6 +88,10 @@ def _matches_text(candidate: AnchorCandidate, mask: NoClickMask) -> bool:
         token = pattern.lower()
         if any(token in text for text in texts):
             return True
+    if mask.roles:
+        roles = [str(role).lower() for role in candidate.metadata.get("roles", [])]
+        if any(role in roles for role in mask.roles):
+            return True
     return False
 
 
@@ -113,7 +118,10 @@ def score_candidate(
     score = fusion_score(candidate.evidence)
     vote_passed, vote_messages = _evaluate_vote(candidate, thresholds)
     masked, mask_messages = _apply_masks(candidate, masks)
-    messages = vote_messages + mask_messages
+    contributions = ", ".join(
+        f"{source}={candidate.evidence.contribution(source):.2f}" for source in sorted(thresholds)
+    )
+    messages = [f"evidence: {contributions}"] + vote_messages + mask_messages
     return ScoredAnchor(
         candidate=candidate,
         score=score,
@@ -150,6 +158,7 @@ def masks_from_configs(configs: Iterable[Dict[str, object]]) -> List[NoClickMask
                 name=config.get("name", "mask"),
                 bounds=parsed_bounds,
                 text_like=[str(token) for token in text_like],
+                roles=[str(role).lower() for role in config.get("roles", [])],
             )
         )
     return masks

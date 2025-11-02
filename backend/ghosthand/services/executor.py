@@ -148,6 +148,21 @@ class UIAutomationDriver:
         self.action_log.append(f"click-fallback:{button}@{x},{y}")
         return False
 
+    def scroll(self, amount: int, *, direction: str = "down") -> None:
+        wheel = int(amount)
+        if direction.lower() == "up":
+            wheel = abs(wheel)
+        else:
+            wheel = -abs(wheel)
+        if self._mouse:
+            try:
+                self._mouse.scroll(coords=None, wheel_dist=wheel)
+                self.action_log.append(f"scroll:{direction}:{amount}")
+                return
+            except Exception:
+                pass
+        self.action_log.append(f"scroll-fallback:{direction}:{amount}")
+
     def type_text(self, text: str) -> None:
         if self._keyboard:
             try:
@@ -237,6 +252,15 @@ class Executor:
         self.register_handler(ActionType.CLICK, self._handle_click)
         self.register_handler(ActionType.TYPE, self._handle_type)
         self.register_handler(ActionType.HOTKEY, self._handle_hotkey)
+        self.register_handler(ActionType.SELECT_TEXT, self._handle_select_text)
+        self.register_handler(ActionType.COPY, self._handle_copy)
+        self.register_handler(ActionType.PASTE, self._handle_paste)
+        self.register_handler(ActionType.SWITCH_TAB, self._handle_switch_tab)
+        self.register_handler(ActionType.SWITCH_WINDOW, self._handle_switch_window)
+        self.register_handler(ActionType.FOCUS_APP, self._handle_focus_app)
+        self.register_handler(ActionType.OPEN_APP, self._handle_open_app)
+        self.register_handler(ActionType.NAVIGATE_URL, self._handle_navigate)
+        self.register_handler(ActionType.SCROLL, self._handle_scroll)
 
     def register_handler(self, action_type: ActionType | str, handler: Callable[[ActionNode, Dict[str, object]], None]) -> None:
         key = action_type.value if isinstance(action_type, ActionType) else str(action_type)
@@ -346,6 +370,89 @@ class Executor:
         if isinstance(keys, str):
             keys = [keys]
         self.driver.hotkey([str(key) for key in keys])
+
+    def _handle_select_text(self, node: ActionNode, context: Dict[str, object]) -> None:
+        anchor = node.params.get("anchor")
+        strategy = str(node.params.get("strategy", "semantic")).lower()
+        if anchor:
+            focus_node = ActionNode(step_id=node.step_id, type=ActionType.FOCUS, params={"anchor": anchor})
+            self._handle_focus(focus_node, context)
+            bounds = context.get("current_bounds") or anchor.get("bounds")
+            if bounds:
+                self.driver.click(bounds, button="left")
+                if strategy in {"semantic", "double_click", "select"}:
+                    self.driver.click(bounds, button="left")
+        if strategy in {"all", "select_all"}:
+            self.driver.hotkey(["ctrl", "a"])
+
+    def _handle_copy(self, node: ActionNode, context: Dict[str, object]) -> None:
+        keys = node.params.get("keys") or ("ctrl", "c")
+        if isinstance(keys, (list, tuple)):
+            chord = [str(key) for key in keys]
+        else:
+            chord = [str(keys)]
+        self.driver.hotkey(chord)
+        context["clipboard_ready"] = True
+
+    def _handle_paste(self, node: ActionNode, context: Dict[str, object]) -> None:
+        keys = node.params.get("keys") or ("ctrl", "v")
+        if isinstance(keys, (list, tuple)):
+            chord = [str(key) for key in keys]
+        else:
+            chord = [str(keys)]
+        self.driver.hotkey(chord)
+
+    def _handle_switch_tab(self, node: ActionNode, context: Dict[str, object]) -> None:
+        direction = str(node.params.get("direction", "next")).lower()
+        keys = node.params.get("keys")
+        if not keys:
+            keys = ["ctrl", "tab"] if direction != "previous" else ["ctrl", "shift", "tab"]
+        chord = [str(key) for key in (keys if isinstance(keys, (list, tuple)) else [keys])]
+        self.driver.hotkey(chord)
+        if node.params.get("target"):
+            context["current_tab"] = node.params["target"]
+
+    def _handle_switch_window(self, node: ActionNode, context: Dict[str, object]) -> None:
+        keys = node.params.get("keys") or ["alt", "tab"]
+        chord = [str(key) for key in (keys if isinstance(keys, (list, tuple)) else [keys])]
+        self.driver.hotkey(chord)
+        if node.params.get("target"):
+            context["focused_app"] = node.params["target"]
+
+    def _handle_focus_app(self, node: ActionNode, context: Dict[str, object]) -> None:
+        target = node.params.get("application")
+        strategy = str(node.params.get("strategy", "title_match")).lower()
+        if strategy == "hotkey":
+            keys = node.params.get("keys") or ["alt", "tab"]
+            chord = [str(key) for key in (keys if isinstance(keys, (list, tuple)) else [keys])]
+            self.driver.hotkey(chord)
+        context["focused_app"] = target
+
+    def _handle_open_app(self, node: ActionNode, context: Dict[str, object]) -> None:
+        application = node.params.get("application", "")
+        context.setdefault("pending_launches", []).append(str(application))
+        self.driver.action_log.append(f"launch-request:{application}")
+        context["focused_app"] = application
+
+    def _handle_navigate(self, node: ActionNode, context: Dict[str, object]) -> None:
+        url = node.params.get("url")
+        if not url:
+            raise RuntimeError("navigate step missing url")
+        method = str(node.params.get("method", "hotkey")).lower()
+        if method in {"hotkey", "address_bar"}:
+            self.driver.hotkey(["ctrl", "l"])
+            self.driver.type_text(str(url))
+            self.driver.hotkey(["enter"])
+        context["last_navigation"] = url
+
+    def _handle_scroll(self, node: ActionNode, context: Dict[str, object]) -> None:
+        amount = int(node.params.get("amount", 1))
+        direction = str(node.params.get("direction", "down"))
+        anchor = node.params.get("anchor")
+        if anchor:
+            focus_node = ActionNode(step_id=node.step_id, type=ActionType.FOCUS, params={"anchor": anchor})
+            self._handle_focus(focus_node, context)
+        self.driver.scroll(amount, direction=direction)
 
     def _collect_diagnostics(self, node: ActionNode, context: Dict[str, object], error: str) -> None:
         anchor = context.get("current_anchor") or node.params.get("anchor") or {}
