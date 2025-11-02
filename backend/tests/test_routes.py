@@ -76,3 +76,15 @@ def test_recipe_import_export_cycle(test_client):
     assert search.status_code == 200
     results = search.json()
     assert any(result["name"] == "Imported" for result in results)
+
+
+def test_describe_endpoint_returns_confidence(test_client):
+    response = test_client.post(
+        "/planner/describe",
+        json={"goal": "switch tab and copy first item", "context": {"apps": ["Browser"]}},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert "confidence" in payload
+    assert isinstance(payload["assumptions"], list)
+    assert payload["actions"]

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { clsx } from 'clsx';
 import { useAppStore } from './store';
-import { AnchorRead, FixStepCandidate, RunLog } from './api';
+import { AnchorRead, FixStepCandidate, PlanAction, RunLog } from './api';
 
 const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <section className="bg-slate-800/60 rounded-xl border border-slate-700 px-6 py-4 shadow-lg">
@@ -91,6 +91,14 @@ export default function App() {
     drafts,
     settings,
     toggleAutoUpdate,
+    plan,
+    planWarnings,
+    planLoading,
+    loadPlan,
+    savePlan,
+    describeGoal,
+    refinement,
+    loadRefinement,
     fixStep,
     requestFixStep,
     closeFixStep
@@ -103,6 +111,17 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [duplicateName, setDuplicateName] = useState('');
   const [exportBundle, setExportBundle] = useState<string>('');
+  const [editedActions, setEditedActions] = useState(plan);
+  const [paramDrafts, setParamDrafts] = useState<string[]>([]);
+  const [planDirty, setPlanDirty] = useState(false);
+  const [planStatusMessage, setPlanStatusMessage] = useState<string | undefined>();
+  const [planCommentary, setPlanCommentary] = useState<string[]>([]);
+  const [planConfidence, setPlanConfidence] = useState<number | undefined>();
+  const [planAssumptions, setPlanAssumptions] = useState<string[]>([]);
+  const [goalDraft, setGoalDraft] = useState('');
+  const [describeBusy, setDescribeBusy] = useState(false);
+  const refinementRuns = Number(refinement?.summary?.['runs'] ?? 0);
+  const refinementFailures = Number(refinement?.summary?.['failures'] ?? 0);
 
   useEffect(() => {
     refresh().catch(() => undefined);
@@ -146,6 +165,164 @@ export default function App() {
       setDuplicateName(`${selectedRecipe.name} Copy`);
     }
   }, [selectedRecipe]);
+
+  useEffect(() => {
+    if (!selectedRecipe) {
+      setEditedActions([]);
+      setParamDrafts([]);
+      return;
+    }
+    loadPlan(selectedRecipe.id).catch(() => undefined);
+    loadRefinement(selectedRecipe.id).catch(() => undefined);
+  }, [loadPlan, loadRefinement, selectedRecipe]);
+
+  useEffect(() => {
+    setEditedActions(plan);
+    setParamDrafts(plan.map((action) => JSON.stringify(action.params ?? {}, null, 2)));
+    setPlanDirty(false);
+    setPlanCommentary([]);
+    setPlanConfidence(undefined);
+    setPlanAssumptions([]);
+    setPlanStatusMessage(undefined);
+  }, [plan, selectedRecipe]);
+
+  const updateActionField = useCallback(
+    (index: number, field: keyof PlanAction, value: unknown) => {
+      setEditedActions((prev) => {
+        const next = [...prev];
+        const current = next[index] ?? { step_id: '', type: 'click', params: {}, preconditions: [], postconditions: [], risk: 'medium' };
+        next[index] = { ...current, [field]: value } as PlanAction;
+        return next;
+      });
+      setPlanDirty(true);
+    },
+    []
+  );
+
+  const handleParamDraftChange = useCallback((index: number, text: string) => {
+    setParamDrafts((prev) => {
+      const next = [...prev];
+      next[index] = text;
+      return next;
+    });
+    try {
+      const parsed = text.trim() ? JSON.parse(text) : {};
+      updateActionField(index, 'params', parsed);
+      setPlanStatusMessage(undefined);
+    } catch (err) {
+      setPlanStatusMessage('Params must be valid JSON');
+    }
+  }, [updateActionField]);
+
+  const handleConditionChange = useCallback(
+    (index: number, listKey: 'preconditions' | 'postconditions', conditionIndex: number, field: 'name' | 'description', value: string) => {
+      setEditedActions((prev) => {
+        const next = [...prev];
+        const action = next[index];
+        if (!action) return prev;
+        const conditions = [...action[listKey]];
+        const current = conditions[conditionIndex];
+        if (!current) return prev;
+        conditions[conditionIndex] = { ...current, [field]: value };
+        next[index] = { ...action, [listKey]: conditions } as PlanAction;
+        return next;
+      });
+      setPlanDirty(true);
+    },
+    []
+  );
+
+  const handleAddCondition = useCallback(
+    (index: number, listKey: 'preconditions' | 'postconditions') => {
+      setEditedActions((prev) => {
+        const next = [...prev];
+        const action = next[index];
+        if (!action) return prev;
+        const conditions = [...action[listKey], { name: 'condition', description: 'Describe condition' }];
+        next[index] = { ...action, [listKey]: conditions } as PlanAction;
+        return next;
+      });
+      setPlanDirty(true);
+    },
+    []
+  );
+
+  const handleRemoveCondition = useCallback(
+    (index: number, listKey: 'preconditions' | 'postconditions', conditionIndex: number) => {
+      setEditedActions((prev) => {
+        const next = [...prev];
+        const action = next[index];
+        if (!action) return prev;
+        const conditions = action[listKey].filter((_, idx) => idx !== conditionIndex);
+        next[index] = { ...action, [listKey]: conditions } as PlanAction;
+        return next;
+      });
+      setPlanDirty(true);
+    },
+    []
+  );
+
+  const handleAddAction = useCallback(() => {
+    const stepNumber = editedActions.length + 1;
+    const newAction: PlanAction = {
+      step_id: `step_${stepNumber.toString().padStart(2, '0')}`,
+      type: 'click',
+      params: {},
+      preconditions: [],
+      postconditions: [],
+      risk: 'medium',
+      timeout: 5
+    };
+    setEditedActions((prev) => [...prev, newAction]);
+    setParamDrafts((prev) => [...prev, JSON.stringify(newAction.params, null, 2)]);
+    setPlanDirty(true);
+  }, [editedActions.length]);
+
+  const handleRemoveAction = useCallback((index: number) => {
+    setEditedActions((prev) => prev.filter((_, idx) => idx !== index));
+    setParamDrafts((prev) => prev.filter((_, idx) => idx !== index));
+    setPlanDirty(true);
+  }, []);
+
+  const handleSavePlan = useCallback(async () => {
+    if (!selectedRecipe) return;
+    try {
+      await savePlan(selectedRecipe.id, editedActions);
+      setPlanStatusMessage('Plan saved successfully');
+      setPlanDirty(false);
+    } catch (err) {
+      setPlanStatusMessage((err as Error).message);
+    }
+  }, [editedActions, savePlan, selectedRecipe]);
+
+  const handleDescribeGoal = useCallback(async () => {
+    if (!goalDraft.trim()) return;
+    setDescribeBusy(true);
+    try {
+      const contextPayload: Record<string, unknown> = {
+        prompts: goalDraft.split(/\s+/).filter(Boolean),
+        apps: recipes.map((recipe) => recipe.name),
+      };
+      if (anchors.length) {
+        contextPayload.anchors = anchors.reduce<Record<string, unknown>>((acc, anchorItem) => {
+          acc[anchorItem.step_id] = { kind: anchorItem.kind, score: anchorItem.quality_score };
+          return acc;
+        }, {});
+      }
+      const response = await describeGoal(goalDraft, contextPayload);
+      setEditedActions(response.actions);
+      setParamDrafts(response.actions.map((action) => JSON.stringify(action.params ?? {}, null, 2)));
+      setPlanCommentary(response.commentary);
+      setPlanConfidence(response.confidence);
+      setPlanAssumptions(response.assumptions ?? []);
+      setPlanStatusMessage(response.commentary.join(' • ') || undefined);
+      setPlanDirty(true);
+    } catch (err) {
+      setPlanStatusMessage((err as Error).message);
+    } finally {
+      setDescribeBusy(false);
+    }
+  }, [anchors, describeGoal, goalDraft, recipes]);
 
   const tone = useMemo(() => {
     if (status === 'error') return 'error';
@@ -389,6 +566,256 @@ export default function App() {
             )}
           </Section>
         </div>
+
+        <Section title="Action Plan">
+          {!selectedRecipe ? (
+            <p className="text-sm text-slate-500">Select a recipe to review and edit its automation graph.</p>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-3 items-end">
+                <label className="flex flex-col text-xs uppercase tracking-wide text-slate-400">
+                  Describe goal
+                  <input
+                    value={goalDraft}
+                    onChange={(event) => setGoalDraft(event.target.value)}
+                    placeholder="e.g. open invoices and export CSV"
+                    className="mt-1 bg-slate-900/70 border border-slate-700 rounded-md px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-ghost-500"
+                  />
+                </label>
+                <button
+                  onClick={handleDescribeGoal}
+                  disabled={describeBusy || !goalDraft.trim()}
+                  className={clsx(
+                    'px-3 py-2 rounded-md text-xs font-semibold',
+                    describeBusy ? 'bg-slate-700 text-slate-300 cursor-not-allowed' : 'bg-ghost-600 hover:bg-ghost-500 text-white'
+                  )}
+                >
+                  {describeBusy ? 'Drafting…' : 'Draft with AI'}
+                </button>
+                <button
+                  onClick={handleAddAction}
+                  className="px-3 py-2 rounded-md text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-white"
+                >
+                  Add step
+                </button>
+                <button
+                  onClick={() => loadPlan(selectedRecipe.id).catch(() => undefined)}
+                  disabled={planLoading}
+                  className="px-3 py-2 rounded-md text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-white"
+                >
+                  Reload plan
+                </button>
+                <button
+                  onClick={handleSavePlan}
+                  disabled={planLoading || !planDirty}
+                  className={clsx(
+                    'px-3 py-2 rounded-md text-xs font-semibold',
+                    planLoading || !planDirty
+                      ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  )}
+                >
+                  Save plan
+                </button>
+              </div>
+              {(planStatusMessage || planCommentary.length || planConfidence !== undefined || planAssumptions.length) ? (
+                <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 space-y-2 text-xs text-slate-300">
+                  {planConfidence !== undefined ? (
+                    <div className="flex items-center justify-between">
+                      <span className="uppercase tracking-wide text-slate-500">Draft confidence</span>
+                      <span
+                        className={clsx(
+                          'px-2 py-1 rounded-full font-semibold',
+                          planConfidence >= 0.75
+                            ? 'bg-emerald-500/20 text-emerald-200'
+                            : planConfidence >= 0.5
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : 'bg-rose-500/20 text-rose-200'
+                        )}
+                      >
+                        {(planConfidence * 100).toFixed(0)}%
+                      </span>
+                    </div>
+                  ) : null}
+                  {planCommentary.length ? (
+                    <ul className="space-y-1 list-disc pl-5">
+                      {planCommentary.map((item, index) => (
+                        <li key={`${item}-${index}`}>{item}</li>
+                      ))}
+                    </ul>
+                  ) : planStatusMessage ? (
+                    <p>{planStatusMessage}</p>
+                  ) : null}
+                  {planAssumptions.length ? (
+                    <div className="space-y-1">
+                      <p className="uppercase tracking-wide text-amber-300 font-semibold">Assumptions to review</p>
+                      <ul className="space-y-1 list-disc pl-5 text-amber-200">
+                        {planAssumptions.map((item, index) => (
+                          <li key={`${item}-${index}`}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              {planWarnings.length ? (
+                <ul className="text-xs text-amber-300 list-disc pl-5">
+                  {planWarnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {planLoading ? <p className="text-sm text-slate-400">Loading plan…</p> : null}
+              <div className="space-y-4">
+                {editedActions.map((action, index) => (
+                  <div key={`${action.step_id}-${index}`} className="border border-slate-800 rounded-lg bg-slate-900/70 p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-white">Step {index + 1}</h3>
+                      <button
+                        onClick={() => handleRemoveAction(index)}
+                        className="text-xs text-rose-300 hover:text-rose-200"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <label className="flex flex-col text-xs uppercase tracking-wide text-slate-400">
+                        Step ID
+                        <input
+                          value={action.step_id}
+                          onChange={(event) => updateActionField(index, 'step_id', event.target.value)}
+                          className="mt-1 bg-slate-900/70 border border-slate-700 rounded-md px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-ghost-500"
+                        />
+                      </label>
+                      <label className="flex flex-col text-xs uppercase tracking-wide text-slate-400">
+                        Type
+                        <input
+                          value={action.type}
+                          onChange={(event) => updateActionField(index, 'type', event.target.value)}
+                          className="mt-1 bg-slate-900/70 border border-slate-700 rounded-md px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-ghost-500"
+                        />
+                      </label>
+                      <label className="flex flex-col text-xs uppercase tracking-wide text-slate-400">
+                        Risk
+                        <select
+                          value={action.risk}
+                          onChange={(event) => updateActionField(index, 'risk', event.target.value)}
+                          className="mt-1 bg-slate-900/70 border border-slate-700 rounded-md px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-ghost-500"
+                        >
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col text-xs uppercase tracking-wide text-slate-400">
+                        Timeout (s)
+                        <input
+                          type="number"
+                          value={action.timeout ?? ''}
+                          onChange={(event) => updateActionField(index, 'timeout', event.target.value ? Number(event.target.value) : null)}
+                          className="mt-1 bg-slate-900/70 border border-slate-700 rounded-md px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-ghost-500"
+                        />
+                      </label>
+                    </div>
+                    <label className="flex flex-col text-xs uppercase tracking-wide text-slate-400">
+                      Parameters (JSON)
+                      <textarea
+                        value={paramDrafts[index] ?? ''}
+                        onChange={(event) => handleParamDraftChange(index, event.target.value)}
+                        className="mt-1 bg-slate-900/70 border border-slate-700 rounded-md px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-ghost-500"
+                        rows={4}
+                      />
+                    </label>
+                    <div className="grid md:grid-cols-2 gap-4">
+                      <div>
+                        <div className="flex items-center justify-between text-xs uppercase tracking-wide text-slate-400">
+                          <span>Preconditions</span>
+                          <button onClick={() => handleAddCondition(index, 'preconditions')} className="text-xs text-ghost-300 hover:text-ghost-100">
+                            Add
+                          </button>
+                        </div>
+                        <ul className="space-y-2 mt-2">
+                          {action.preconditions.map((condition, conditionIndex) => (
+                            <li key={`pre-${conditionIndex}`} className="border border-slate-800 rounded-md p-2 bg-slate-900/60 space-y-1">
+                              <input
+                                value={condition.name}
+                                onChange={(event) => handleConditionChange(index, 'preconditions', conditionIndex, 'name', event.target.value)}
+                                className="w-full bg-slate-900/70 border border-slate-700 rounded-md px-2 py-1 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-ghost-500"
+                                placeholder="Name"
+                              />
+                              <textarea
+                                value={condition.description}
+                                onChange={(event) => handleConditionChange(index, 'preconditions', conditionIndex, 'description', event.target.value)}
+                                className="w-full bg-slate-900/70 border border-slate-700 rounded-md px-2 py-1 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-ghost-500"
+                                rows={2}
+                              />
+                              <button
+                                onClick={() => handleRemoveCondition(index, 'preconditions', conditionIndex)}
+                                className="text-[10px] text-rose-300 hover:text-rose-200"
+                              >
+                                Remove
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between text-xs uppercase tracking-wide text-slate-400">
+                          <span>Postconditions</span>
+                          <button onClick={() => handleAddCondition(index, 'postconditions')} className="text-xs text-ghost-300 hover:text-ghost-100">
+                            Add
+                          </button>
+                        </div>
+                        <ul className="space-y-2 mt-2">
+                          {action.postconditions.map((condition, conditionIndex) => (
+                            <li key={`post-${conditionIndex}`} className="border border-slate-800 rounded-md p-2 bg-slate-900/60 space-y-1">
+                              <input
+                                value={condition.name}
+                                onChange={(event) => handleConditionChange(index, 'postconditions', conditionIndex, 'name', event.target.value)}
+                                className="w-full bg-slate-900/70 border border-slate-700 rounded-md px-2 py-1 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-ghost-500"
+                                placeholder="Name"
+                              />
+                              <textarea
+                                value={condition.description}
+                                onChange={(event) => handleConditionChange(index, 'postconditions', conditionIndex, 'description', event.target.value)}
+                                className="w-full bg-slate-900/70 border border-slate-700 rounded-md px-2 py-1 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-ghost-500"
+                                rows={2}
+                              />
+                              <button
+                                onClick={() => handleRemoveCondition(index, 'postconditions', conditionIndex)}
+                                className="text-[10px] text-rose-300 hover:text-rose-200"
+                              >
+                                Remove
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {editedActions.length === 0 ? (
+                  <p className="text-sm text-slate-500">No actions defined yet. Use the AI draft or add steps manually.</p>
+                ) : null}
+              </div>
+              {refinement ? (
+                <div className="border border-slate-800 rounded-lg bg-slate-900/70 p-4 space-y-2">
+                  <h3 className="text-sm font-semibold text-white">Refinement insights</h3>
+                  <p className="text-xs text-slate-400">Runs: {refinementRuns} • Failures: {refinementFailures}</p>
+                  {refinement.notes.length ? (
+                    <ul className="text-xs text-amber-200 list-disc pl-5">
+                      {refinement.notes.map((note, index) => (
+                        <li key={index}>{note}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs text-slate-500">No feedback recorded yet.</p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          )}
+        </Section>
 
         <Section title="Drafts">
           {drafts.length === 0 ? (

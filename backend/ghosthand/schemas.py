@@ -91,6 +91,47 @@ class RunRead(RunBase):
         orm_mode = True
 
 
+class ConditionSchema(BaseModel):
+    name: str
+    description: str
+
+
+class ActionPlanNode(BaseModel):
+    step_id: str
+    type: str
+    params: Dict[str, Any] = Field(default_factory=dict)
+    preconditions: List[ConditionSchema] = Field(default_factory=list)
+    postconditions: List[ConditionSchema] = Field(default_factory=list)
+    timeout: Optional[float] = None
+    risk: str = "medium"
+
+
+class CompilePlanRequest(BaseModel):
+    steps: List[Dict[str, Any]]
+    prefix: str = "step"
+
+
+class CompilePlanResponse(BaseModel):
+    actions: List[ActionPlanNode]
+    warnings: List[str] = Field(default_factory=list)
+
+
+class DescribePlanRequest(BaseModel):
+    goal: str
+    context: Optional[Dict[str, Any]] = None
+
+
+class DescribePlanResponse(BaseModel):
+    actions: List[ActionPlanNode]
+    commentary: List[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    assumptions: List[str] = Field(default_factory=list)
+
+
+class UpdatePlanRequest(BaseModel):
+    actions: List[ActionPlanNode]
+
+
 class LocalePackBase(BaseModel):
     lang: str
     synonyms_json: Dict[str, Any]
@@ -248,20 +289,48 @@ class RecorderDraftResponse(BaseModel):
     draft: RecipeDraftRead
 
 
+class RefinementCorrection(BaseModel):
+    step_id: str
+    message: str
+    applied: bool = False
+
+
+class RefinementFeedbackRequest(BaseModel):
+    recipe_id: int
+    status: str
+    steps_ok: int
+    steps_fail: int
+    corrections: List[RefinementCorrection] = Field(default_factory=list)
+
+
+class RefinementFeedbackResponse(BaseModel):
+    summary: Dict[str, Any]
+    notes: List[str]
+    actions: List[ActionPlanNode]
+
+
 __all__ = [
+    "ActionPlanNode",
     "AnchorCreate",
     "AnchorRead",
+    "CompilePlanRequest",
+    "CompilePlanResponse",
+    "ConditionSchema",
     "DenyMaskCreate",
     "DenyMaskRead",
+    "DescribePlanRequest",
+    "DescribePlanResponse",
     "FixStepCandidate",
     "FixStepRequest",
     "FixStepResponse",
     "LocalePackCreate",
     "LocalePackRead",
+    "OverlayBoxPayload",
+    "OverlayRequest",
     "ParameterCreate",
     "ParameterRead",
-    "RecipeDraftRead",
     "RecipeCreate",
+    "RecipeDraftRead",
     "RecipeDuplicateRequest",
     "RecipeExportResponse",
     "RecipeImportRequest",
@@ -270,14 +339,16 @@ __all__ = [
     "RecipeUpdate",
     "RecorderDraftRequest",
     "RecorderDraftResponse",
+    "RefinementCorrection",
+    "RefinementFeedbackRequest",
+    "RefinementFeedbackResponse",
     "RunCreate",
     "RunRead",
     "SchedulerJobCreate",
     "SchedulerJobRead",
-    "SettingsRead",
-    "SettingsUpdate",
     "ScoreRequest",
     "ScoreResponse",
-    "OverlayBoxPayload",
-    "OverlayRequest",
+    "SettingsRead",
+    "SettingsUpdate",
+    "UpdatePlanRequest",
 ]

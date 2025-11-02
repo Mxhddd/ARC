@@ -9,10 +9,22 @@ from .anchors import (
     score_candidate,
     select_top_candidates,
 )
+from .describer import DescribeDraftEngine, DraftResult
 from .executor import ExecutionMode, ExecutionResult, Executor, SmartWaiter, Watchdog
 from .overlay import OverlayBox, OverlayFrame, OverlayRenderer
-from .planner import ActionGraph, ActionNode, ActionRisk, ActionType, Condition
+from .planner import (
+    ActionGraph,
+    ActionNode,
+    ActionParameterSpec,
+    ActionRegistry,
+    ActionRisk,
+    ActionSchema,
+    ActionType,
+    Condition,
+    DEFAULT_REGISTRY,
+)
 from .recorder import Event, EventClassifier, LiveRecorder, LiveRecorderOptions, Recorder, RecipeDraft, Step
+from .refinement import Correction, RefinementEngine, RunFeedback
 from .scheduler import ScheduledJob, Scheduler
 from .semantic import SemanticClient, SemanticMatch
 from .settings import Settings, SettingsStore
@@ -20,11 +32,17 @@ from .settings import Settings, SettingsStore
 __all__ = [
     "ActionGraph",
     "ActionNode",
+    "ActionParameterSpec",
+    "ActionRegistry",
     "ActionRisk",
+    "ActionSchema",
     "ActionType",
     "AnchorCandidate",
     "AnchorEvidence",
+    "Correction",
     "Condition",
+    "DescribeDraftEngine",
+    "DraftResult",
     "ExecutionMode",
     "ExecutionResult",
     "Executor",
@@ -38,6 +56,7 @@ __all__ = [
     "LiveRecorderOptions",
     "Recorder",
     "RecipeDraft",
+    "RefinementEngine",
     "ScheduledJob",
     "Scheduler",
     "SemanticClient",
@@ -52,4 +71,6 @@ __all__ = [
     "masks_from_configs",
     "score_candidate",
     "select_top_candidates",
+    "DEFAULT_REGISTRY",
+    "RunFeedback",
 ]
