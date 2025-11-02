@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/

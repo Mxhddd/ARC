@@ -1,0 +1,29 @@
+{
+  "build": {
+    "beforeDevCommand": "npm run dev -- --host 127.0.0.1",
+    "beforeBuildCommand": "npm run build",
+    "devPath": "http://127.0.0.1:5173",
+    "distDir": "../dist"
+  },
+  "package": {
+    "productName": "GhostHand",
+    "version": "0.1.0"
+  },
+  "tauri": {
+    "bundle": {
+      "active": true,
+      "targets": "all",
+      "identifier": "com.ghosthand.app"
+    },
+    "windows": [
+      {
+        "label": "main",
+        "title": "GhostHand",
+        "transparent": false,
+        "decorations": true,
+        "width": 1180,
+        "height": 780
+      }
+    ]
+  }
+}
